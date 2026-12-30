@@ -1209,12 +1209,84 @@ public class CustomParsingTests
 
         var command = new RootCommand { first, second, third, new Command("subcommand") };
 
-        var parseResult = command.Parse("1 2 3 4 subcommand");
+        var parseResult = command.Parse("1 2 3 4 5 subcommand");
 
         parseResult.Errors.Should().BeEmpty();
         parseResult.GetValue(first).Should().BeEquivalentSequenceTo("1");
         parseResult.GetValue(second).Should().BeEquivalentSequenceTo("2");
-        parseResult.GetValue(third).Should().BeEquivalentSequenceTo("3", "4");
+        parseResult.GetValue(third).Should().BeEquivalentSequenceTo("3", "4", "5");
+    }
+
+    [Fact] // https://github.com/dotnet/command-line-api/issues/2734
+    public void Parser_can_call_OnlyTake_for_tokens_that_are_passed_on_after_a_validator_called_it()
+    {
+        Argument<string[]> second = null;
+        var first = new Argument<string[]>("first")
+        {
+            Arity = new(0, 3),
+            CustomParser = result =>
+            {
+                result.GetValue(second);
+                result.OnlyTake(0);
+                return result.Tokens.Select(t => t.Value).ToArray();
+            }
+        };
+        second = new Argument<string[]>("second")
+        {
+            Arity = new(0, 3),
+            DefaultValueFactory = _ => new[] { "default" },
+            CustomParser = result =>
+            {
+                result.OnlyTake(1);
+                return result.Tokens.Select(t => t.Value).ToArray();
+            }
+        };
+        second.Validators.Add(result =>
+        {
+            result.OnlyTake(0);
+            result.GetValue(first);
+        });
+
+        var command = new RootCommand { first, second, new Command("subcommand") };
+
+        var parseResult = command.Parse("1 subcommand");
+
+        parseResult.Errors.Should().BeEmpty();
+        parseResult.GetValue(first).Should().BeEmpty();
+        parseResult.GetValue(second).Should().BeEquivalentSequenceTo("1");
+    }
+
+    [Fact] // https://github.com/dotnet/command-line-api/issues/2734
+    public void OnlyTake_throws_when_called_twice_after_parsing_even_if_tokens_are_passed_on_between_the_calls()
+    {
+        var first = new Argument<string[]>("first")
+        {
+            Arity = new(1, 3),
+            CustomParser = result =>
+            {
+                result.OnlyTake(1);
+                return result.Tokens.Select(t => t.Value).ToArray();
+            }
+        };
+        var second = new Argument<string[]>("second") { Arity = new(0, 3) };
+
+        // Arguments of a parent command are not converted while parsing.
+        var command = new RootCommand { first, second, new Command("subcommand") };
+
+        var parseResult = command.Parse("1 2 3 4 subcommand");
+        var secondResult = parseResult.GetResult(second);
+
+        secondResult.OnlyTake(1);
+        parseResult.GetValue(first).Should().BeEquivalentSequenceTo("1");
+
+        var callAgain = () => secondResult.OnlyTake(1);
+
+        callAgain.Should()
+                 .Throw<InvalidOperationException>()
+                 .Which
+                 .Message
+                 .Should()
+                 .Be("OnlyTake can only be called once.");
     }
 
     [Fact] // https://github.com/dotnet/command-line-api/issues/2734
