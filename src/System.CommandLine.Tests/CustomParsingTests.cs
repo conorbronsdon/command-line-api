@@ -1181,6 +1181,79 @@ public class CustomParsingTests
     }
 
     [Fact] // https://github.com/dotnet/command-line-api/issues/2734
+    public void OnlyTake_can_be_called_again_after_a_nested_conversion_that_called_it_has_finished()
+    {
+        Argument<string[]> second = null;
+        var first = new Argument<string[]>("first")
+        {
+            Arity = new(1, 3),
+            CustomParser = result =>
+            {
+                result.GetValue(second);
+                result.OnlyTake(1);
+                return result.Tokens.Select(t => t.Value).ToArray();
+            }
+        };
+        second = new Argument<string[]>("second")
+        {
+            Arity = new(0, 3),
+            DefaultValueFactory = _ => new[] { "default" },
+            CustomParser = result =>
+            {
+                result.OnlyTake(1);
+                return result.Tokens.Select(t => t.Value).ToArray();
+            }
+        };
+        second.Validators.Add(result => result.GetValue(first));
+        var third = new Argument<string[]>("third") { Arity = new(0, 5) };
+
+        var command = new RootCommand { first, second, third, new Command("subcommand") };
+
+        var parseResult = command.Parse("1 2 3 4 subcommand");
+
+        parseResult.Errors.Should().BeEmpty();
+        parseResult.GetValue(first).Should().BeEquivalentSequenceTo("1");
+        parseResult.GetValue(second).Should().BeEquivalentSequenceTo("2");
+        parseResult.GetValue(third).Should().BeEquivalentSequenceTo("3", "4");
+    }
+
+    [Fact] // https://github.com/dotnet/command-line-api/issues/2734
+    public void OnlyTake_does_not_change_an_argument_that_takes_no_values()
+    {
+        var defaultValueCount = 0;
+        var first = new Argument<string[]>("first")
+        {
+            Arity = new(1, 3),
+            CustomParser = result =>
+            {
+                result.OnlyTake(1);
+                return result.Tokens.Select(t => t.Value).ToArray();
+            }
+        };
+        var none = new Argument<string>("none")
+        {
+            Arity = ArgumentArity.Zero,
+            DefaultValueFactory = _ =>
+            {
+                defaultValueCount++;
+                return "default";
+            }
+        };
+        var last = new Argument<string[]>("last") { Arity = new(0, 3) };
+
+        var command = new RootCommand { first, none, last, new Command("subcommand") };
+
+        var parseResult = command.Parse("1 2 3 4 subcommand");
+
+        parseResult.GetValue(none).Should().Be("default");
+        parseResult.GetValue(first).Should().BeEquivalentSequenceTo("1");
+        parseResult.GetValue(none).Should().Be("default");
+        parseResult.GetValue(last).Should().BeEquivalentSequenceTo("2", "3", "4");
+        parseResult.GetResult(none).Implicit.Should().BeTrue();
+        defaultValueCount.Should().Be(1);
+    }
+
+    [Fact] // https://github.com/dotnet/command-line-api/issues/2734
     public void Diagram_can_be_created_when_OnlyTake_passes_tokens_to_an_argument_without_a_result()
     {
         var first = new Argument<string[]>("first")

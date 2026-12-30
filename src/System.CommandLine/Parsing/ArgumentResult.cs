@@ -35,7 +35,7 @@ namespace System.CommandLine.Parsing
 
         internal ArgumentConversionResult GetArgumentConversionResult()
         {
-            _activeConversions++;
+            bool calledByOuterConversion = BeginConversion();
 
             try
             {
@@ -64,13 +64,13 @@ namespace System.CommandLine.Parsing
             }
             finally
             {
-                EndConversion();
+                EndConversion(calledByOuterConversion);
             }
         }
 
         private ArgumentConversionResult ConvertWithoutValidators()
         {
-            _activeConversions++;
+            bool calledByOuterConversion = BeginConversion();
 
             try
             {
@@ -78,16 +78,22 @@ namespace System.CommandLine.Parsing
             }
             finally
             {
-                EndConversion();
+                EndConversion(calledByOuterConversion);
             }
         }
 
-        private void EndConversion()
+        // Conversions can be nested, and a finished inner one must not count as a call made by the outer one.
+        private bool BeginConversion()
         {
-            if (--_activeConversions == 0)
-            {
-                _onlyTakeCalledInActiveConversion = false;
-            }
+            _activeConversions++;
+
+            return _onlyTakeCalledInActiveConversion;
+        }
+
+        private void EndConversion(bool calledByOuterConversion)
+        {
+            _activeConversions--;
+            _onlyTakeCalledInActiveConversion = calledByOuterConversion;
         }
 
         /// <summary>
@@ -140,6 +146,13 @@ namespace System.CommandLine.Parsing
             while (passedOn.Count > 0 && nextArgumentIndex < arguments.Count)
             {
                 Argument nextArgument = parent.Command.Arguments[nextArgumentIndex];
+
+                if (nextArgument.Arity.MaximumNumberOfValues == 0)
+                {
+                    nextArgumentIndex++;
+                    continue;
+                }
+
                 ArgumentResult nextArgumentResult;
 
                 if (SymbolResultTree.TryGetValue(nextArgument, out SymbolResult? symbolResult))
