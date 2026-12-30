@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and contributors. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+using System.Collections.Generic;
 using System.CommandLine.Binding;
 using System.Linq;
 
@@ -28,8 +29,6 @@ namespace System.CommandLine.Parsing
         /// </summary>
         public Argument Argument { get; }
 
-        internal bool ArgumentLimitReached => Argument.Arity.MaximumNumberOfValues == (_tokens?.Count ?? 0);
-
         public bool Implicit { get; private set; }
 
         internal ArgumentConversionResult GetArgumentConversionResult()
@@ -46,9 +45,13 @@ namespace System.CommandLine.Parsing
                     {
                         Argument.Validators[i](this);
                     }
+
+                    // If a validator read an argument that passed tokens on to this one, the result was cleared.
+                    // Convert the new tokens, but don't run the validators twice.
+                    _validatorsHaveBeenRun = true;
                 }
 
-                return _conversionResult;
+                return _conversionResult ??= ValidateAndConvert(useValidators: false);
             }
 
             return _conversionResult = ValidateAndConvert(useValidators: true);
@@ -98,9 +101,9 @@ namespace System.CommandLine.Parsing
             var arguments = parent.Command.Arguments;
             int argumentIndex = arguments.IndexOf(Argument);
             int nextArgumentIndex = argumentIndex + 1;
-            int tokensToPass = _tokens.Count - numberOfTokens;
+            List<Token> passedOn = TakeTokensAfter(numberOfTokens);
 
-            while (tokensToPass > 0 && nextArgumentIndex < arguments.Count)
+            while (passedOn.Count > 0 && nextArgumentIndex < arguments.Count)
             {
                 Argument nextArgument = parent.Command.Arguments[nextArgumentIndex];
                 ArgumentResult nextArgumentResult;
@@ -116,26 +119,49 @@ namespace System.CommandLine.Parsing
                     SymbolResultTree.Add(nextArgument, nextArgumentResult);
                 }
 
-                while (!nextArgumentResult.ArgumentLimitReached && tokensToPass > 0)
+                // The passed on tokens precede the ones the next argument already has on the command line,
+                // so they go first and whatever no longer fits is passed on to the argument after it.
+                passedOn.AddRange(nextArgumentResult.Tokens);
+                nextArgumentResult._tokens = passedOn;
+                passedOn = nextArgumentResult.TakeTokensAfter(nextArgument.Arity.MaximumNumberOfValues);
+
+                // AcceptOnlyFromAmong only checks tokens that belong to its own argument.
+                foreach (Token token in nextArgumentResult._tokens)
                 {
-                    Token toPass = _tokens[numberOfTokens];
-                    _tokens.RemoveAt(numberOfTokens);
-                    nextArgumentResult.AddToken(toPass);
-                    --tokensToPass;
+                    if (token.Symbol is Argument)
+                    {
+                        token.Symbol = nextArgument;
+                    }
                 }
+
+                // A value read before its tokens changed is stale and has to be converted again.
+                nextArgumentResult._conversionResult = null;
+                nextArgumentResult._validatorsHaveBeenRun = false;
+                nextArgumentResult._onlyTakeHasBeenCalled = false;
+                nextArgumentResult.Implicit = false;
 
                 nextArgumentIndex++;
             }
 
             CommandResult rootCommand = parent;
             // When_tokens_are_passed_on_by_custom_parser_on_last_argument_then_they_become_unmatched_tokens
-            while (tokensToPass > 0)
+            foreach (Token unmatched in passedOn)
             {
-                Token unmatched = _tokens[numberOfTokens];
-                _tokens.RemoveAt(numberOfTokens);
                 SymbolResultTree.AddUnmatchedToken(unmatched, parent, rootCommand);
-                --tokensToPass;
             }
+        }
+
+        private List<Token> TakeTokensAfter(int count)
+        {
+            if (_tokens is null || _tokens.Count <= count)
+            {
+                return new();
+            }
+
+            List<Token> removed = _tokens.GetRange(count, _tokens.Count - count);
+            _tokens.RemoveRange(count, removed.Count);
+
+            return removed;
         }
 
         /// <inheritdoc/>
@@ -167,6 +193,9 @@ namespace System.CommandLine.Parsing
                 {
                     Argument.Validators[i](this);
                 }
+
+                // A validator can read an argument that passes tokens on to this one, which resets the flag.
+                _validatorsHaveBeenRun = true;
 
                 // validator provided by the user might report an error, which sets _conversionResult
                 if (_conversionResult is not null)
