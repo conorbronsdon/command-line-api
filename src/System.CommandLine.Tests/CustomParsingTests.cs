@@ -1130,6 +1130,56 @@ public class CustomParsingTests
         parseResult.GetValue(third).Should().BeEquivalentSequenceTo("3", "4");
     }
 
+    [Theory] // https://github.com/dotnet/command-line-api/issues/2734
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyTake_throws_when_called_twice_even_if_tokens_are_passed_on_between_the_calls(bool callFromValidator)
+    {
+        var first = new Argument<string[]>("first")
+        {
+            Arity = new(1, 3),
+            CustomParser = result =>
+            {
+                result.OnlyTake(1);
+                return result.Tokens.Select(t => t.Value).ToArray();
+            }
+        };
+        var second = new Argument<string[]>("second") { Arity = new(0, 3), DefaultValueFactory = _ => new[] { "default" } };
+        var subcommand = new Command("subcommand");
+
+        if (callFromValidator)
+        {
+            second.Validators.Add(CallOnlyTakeTwice);
+        }
+        else
+        {
+            second.CustomParser = result =>
+            {
+                CallOnlyTakeTwice(result);
+                return result.Tokens.Select(t => t.Value).ToArray();
+            };
+            subcommand.Validators.Add(result => result.GetValue(second));
+        }
+
+        var command = new RootCommand { first, second, new Argument<string[]>("third") { Arity = new(0, 5) }, subcommand };
+
+        var parse = () => command.Parse("1 2 3 4 5 subcommand");
+
+        parse.Should()
+             .Throw<InvalidOperationException>()
+             .Which
+             .Message
+             .Should()
+             .Be("OnlyTake can only be called once.");
+
+        void CallOnlyTakeTwice(ArgumentResult result)
+        {
+            result.OnlyTake(1);
+            result.GetValue(first);
+            result.OnlyTake(1);
+        }
+    }
+
     [Fact] // https://github.com/dotnet/command-line-api/issues/2734
     public void Diagram_can_be_created_when_OnlyTake_passes_tokens_to_an_argument_without_a_result()
     {

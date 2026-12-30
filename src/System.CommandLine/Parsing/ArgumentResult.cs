@@ -15,6 +15,8 @@ namespace System.CommandLine.Parsing
         private ArgumentConversionResult? _conversionResult;
         private bool _validatorsHaveBeenRun;
         private bool _onlyTakeHasBeenCalled;
+        private bool _onlyTakeCalledInActiveConversion;
+        private int _activeConversions;
 
         internal ArgumentResult(
             Argument argument,
@@ -33,28 +35,59 @@ namespace System.CommandLine.Parsing
 
         internal ArgumentConversionResult GetArgumentConversionResult()
         {
-            if (_conversionResult is not null)
+            _activeConversions++;
+
+            try
             {
-                if (!_validatorsHaveBeenRun && Argument.HasValidators)
+                if (_conversionResult is not null)
                 {
-                    // GetValueOrDefault was called before GetArgumentConversionResult,
-                    // which cached a conversion result without running validators.
-                    // Run them now so that validators like AcceptExistingOnly() are not skipped.
-                    _validatorsHaveBeenRun = true;
-                    for (var i = 0; i < Argument.Validators.Count; i++)
+                    if (!_validatorsHaveBeenRun && Argument.HasValidators)
                     {
-                        Argument.Validators[i](this);
+                        // GetValueOrDefault was called before GetArgumentConversionResult,
+                        // which cached a conversion result without running validators.
+                        // Run them now so that validators like AcceptExistingOnly() are not skipped.
+                        _validatorsHaveBeenRun = true;
+                        for (var i = 0; i < Argument.Validators.Count; i++)
+                        {
+                            Argument.Validators[i](this);
+                        }
+
+                        // If a validator read an argument that passed tokens on to this one, the result was cleared.
+                        // Convert the new tokens, but don't run the validators twice.
+                        _validatorsHaveBeenRun = true;
                     }
 
-                    // If a validator read an argument that passed tokens on to this one, the result was cleared.
-                    // Convert the new tokens, but don't run the validators twice.
-                    _validatorsHaveBeenRun = true;
+                    return _conversionResult ??= ValidateAndConvert(useValidators: false);
                 }
 
-                return _conversionResult ??= ValidateAndConvert(useValidators: false);
+                return _conversionResult = ValidateAndConvert(useValidators: true);
             }
+            finally
+            {
+                EndConversion();
+            }
+        }
 
-            return _conversionResult = ValidateAndConvert(useValidators: true);
+        private ArgumentConversionResult ConvertWithoutValidators()
+        {
+            _activeConversions++;
+
+            try
+            {
+                return ValidateAndConvert(useValidators: false);
+            }
+            finally
+            {
+                EndConversion();
+            }
+        }
+
+        private void EndConversion()
+        {
+            if (--_activeConversions == 0)
+            {
+                _onlyTakeCalledInActiveConversion = false;
+            }
         }
 
         /// <summary>
@@ -62,7 +95,7 @@ namespace System.CommandLine.Parsing
         /// </summary>
         /// <returns>The parsed value or the default value for <see cref="Argument"/>.</returns>
         public T GetValueOrDefault<T>() =>
-            (_conversionResult ??= ValidateAndConvert(useValidators: false))
+            (_conversionResult ??= ConvertWithoutValidators())
                 .ConvertIfNeeded(typeof(T))
                 .GetValueOrDefault<T>();
 
@@ -91,6 +124,7 @@ namespace System.CommandLine.Parsing
             }
 
             _onlyTakeHasBeenCalled = true;
+            _onlyTakeCalledInActiveConversion = _activeConversions > 0;
 
             if (_tokens is null || numberOfTokens >= _tokens.Count)
             {
@@ -137,7 +171,9 @@ namespace System.CommandLine.Parsing
                 // A value read before its tokens changed is stale and has to be converted again.
                 nextArgumentResult._conversionResult = null;
                 nextArgumentResult._validatorsHaveBeenRun = false;
-                nextArgumentResult._onlyTakeHasBeenCalled = false;
+
+                // The new conversion can call OnlyTake again, but one that is still running can't call it twice.
+                nextArgumentResult._onlyTakeHasBeenCalled = nextArgumentResult._onlyTakeCalledInActiveConversion;
                 nextArgumentResult.Implicit = false;
 
                 nextArgumentIndex++;
